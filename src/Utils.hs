@@ -32,8 +32,10 @@ module Utils
 where
 
 import Data.Bits ((.|.))
+import Data.Char
 import Data.Map (Map)
 import Data.Maybe (fromJust)
+import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.IO as T
 import Database.SQLite.Simple (ResultError (..), SQLData (..))
@@ -239,9 +241,15 @@ parseUpdates :: Text -> [Either Text (Text, Version, Version, Maybe URL)]
 parseUpdates = map (toTriple . T.words) . T.lines
   where
     toTriple :: [Text] -> Either Text (Text, Version, Version, Maybe URL)
-    toTriple [package, oldVer, newVer] = Right (package, oldVer, newVer, Nothing)
-    toTriple [package, oldVer, newVer, url] = Right (package, oldVer, newVer, Just url)
+    toTriple [package, oldVer, newVer] | isValidVersion oldVer, isValidVersion newVer = Right (package, oldVer, newVer, Nothing)
+    toTriple [package, oldVer, newVer, url] | isValidVersion oldVer, isValidVersion newVer = Right (package, oldVer, newVer, Just url)
     toTriple line = Left $ "Unable to parse update: " <> T.unwords line
+
+    -- Versions get interpolated into Nix files in pretty unsanitized ways
+    -- right now, so we need to make sure they aren't too wild.
+    isValidVersion :: Version -> Bool
+    isValidVersion v = T.length v < 40 && T.all (\c -> generalCategory c < Space && c `S.notMember` sketchyChars) v
+    sketchyChars = S.fromList "\"#$'\\`"
 
 srcOrMain :: (MonadIO m) => (Text -> ExceptT Text m a) -> Text -> ExceptT Text m a
 srcOrMain et attrPath = et (attrPath <> ".src") <|> et (attrPath <> ".originalSrc") <|> et attrPath
