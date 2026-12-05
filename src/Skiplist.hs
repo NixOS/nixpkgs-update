@@ -149,9 +149,6 @@ nameList =
     infixOf "xfce" "@volth asked to not update xfce",
     infixOf "cmake-cursesUI-qt4UI" "Derivation file is complicated",
     infixOf "iana-etc" "@mic92 takes care of this package",
-    infixOf
-      "checkbashism"
-      "needs to be fixed, see https://github.com/NixOS/nixpkgs/pull/39552",
     eq "isl" "multi-version long building package",
     infixOf "qscintilla" "https://github.com/NixOS/nixpkgs-update/issues/51",
     eq "itstool" "https://github.com/NixOS/nixpkgs/pull/41339",
