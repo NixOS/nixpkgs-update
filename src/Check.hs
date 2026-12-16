@@ -57,7 +57,7 @@ checkTestsBuild attrPath = do
                  ++ (T.unpack attrPath)
                  ++ ".tests or {}"
              ]
-  r <- runExceptT $ ourReadProcessInterleaved $ proc Tools.timeout args
+  r <- runExceptT $ timePhase "passthru-tests" $ ourReadProcessInterleaved $ proc Tools.timeout args
   case r of
     Left errorMessage -> do
       T.putStrLn $ attrPath <> ".tests process failed with output: " <> errorMessage

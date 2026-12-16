@@ -262,7 +262,7 @@ updateAttrPath log mergeBase updateEnv@UpdateEnv {..} attrPath = do
     -- At this point, we've stashed the old derivation contents and
     -- validated that we actually should be rewriting something. Get
     -- to work processing the various rewrite functions!
-    rewriteMsgs <- Rewrite.runAll log Rewrite.Args {derivationFile = T.unpack derivationFile, ..}
+    rewriteMsgs <- timePhase "rewrite" $ Rewrite.runAll log Rewrite.Args {derivationFile = T.unpack derivationFile, ..}
     ----------------------------------------------------------------------------
 
     -- Compute the diff and get updated values
@@ -334,7 +334,7 @@ updateAttrPath log mergeBase updateEnv@UpdateEnv {..} attrPath = do
     when (numPRebuilds == 0) (throwE "Update edits cause no rebuilds.")
     -- end outpaths section
 
-    Nix.build attrPath
+    timePhase "target-build" $ Nix.build attrPath
 
     --
     -- Publish the result
@@ -394,7 +394,7 @@ publishPackage log updateEnv oldSrcUrl newSrcUrl attrPath result opReport prBase
   commitRev <- Git.headRev
   nixpkgsReviewMsg <-
     if prBase /= "staging" && (runNixpkgsReview . options $ updateEnv)
-      then liftIO $ NixpkgsReview.runReport log commitRev $ nixpkgsReviewOptions . options $ updateEnv
+      then timePhase "review" $ liftIO $ NixpkgsReview.runReport log commitRev $ nixpkgsReviewOptions . options $ updateEnv
       else return ""
   -- Try to push it three times
   -- (these pushes use --force, so it doesn't matter if branchExists is True)

@@ -22,6 +22,7 @@ module OurPrelude
     Vector,
     interpolate,
     tshow,
+    timePhase,
     tryIOTextET,
     whenM,
     ourReadProcess_,
@@ -52,6 +53,7 @@ import Data.Text (Text, pack)
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.Encoding.Error as T
 import Data.Vector (Vector)
+import GHC.Clock (getMonotonicTimeNSec)
 import Language.Haskell.TH.Quote
 import qualified NeatInterpolation
 import Polysemy
@@ -66,6 +68,14 @@ interpolate = NeatInterpolation.text
 
 tshow :: (Show a) => a -> Text
 tshow = show >>> pack
+
+timePhase :: (MonadIO m) => String -> ExceptT Text m a -> ExceptT Text m a
+timePhase phase action = ExceptT do
+  start <- liftIO getMonotonicTimeNSec
+  result <- runExceptT action
+  end <- liftIO getMonotonicTimeNSec
+  liftIO $ putStrLn $ "[timing] " <> phase <> " " <> show ((end - start) `div` 1000000) <> " ms"
+  pure result
 
 tryIOTextET :: (MonadIO m) => IO a -> ExceptT Text m a
 tryIOTextET = syncIO >>> fmapLT tshow

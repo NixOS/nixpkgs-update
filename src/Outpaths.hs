@@ -147,7 +147,7 @@ currentOutpathSet = do
   op <- case mayOp of
     Just paths -> pure paths
     Nothing -> do
-      paths <- outPath
+      paths <- timePhase "baseline-eval" outPath
       dir <- Utils.outpathCacheDir
       let file = dir <> "/" <> T.unpack rev
       liftIO $ T.writeFile file paths
@@ -156,7 +156,7 @@ currentOutpathSet = do
 
 currentOutpathSetUncached :: (MonadIO m) => ExceptT Text m (Set ResultLine)
 currentOutpathSetUncached = do
-  op <- outPath
+  op <- timePhase "edited-eval" outPath
   parse parseResults "outpath" op & fmapL tshow & hoistEither
 
 lookupOutPathByRev :: (MonadIO m) => Text -> m (Maybe Text)
