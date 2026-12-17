@@ -12,6 +12,7 @@ module Git
     fetch,
     fetchIfStale,
     headRev,
+    isAtUpstreamBranch,
     push,
     nixpkgsDir,
     setupNixpkgs,
@@ -141,6 +142,22 @@ nixpkgsDir = do
     then getCurrentDirectory
     else getUserCacheDir "nixpkgs"
 
+isAtUpstreamBranch :: Text -> IO Bool
+isAtUpstreamBranch branch = do
+  res <- runExceptT $ do
+    currentBranch <-
+      T.strip <$> readProcessInterleavedNoIndexIssue_ (procGit ["symbolic-ref", "--short", "HEAD"])
+    if currentBranch /= branch
+      then return False
+      else do
+        revs <-
+          T.lines . T.strip
+            <$> readProcessInterleavedNoIndexIssue_ (procGit ["rev-parse", "HEAD", T.unpack ("upstream/" <> branch)])
+        return $ case revs of
+          [headOid, upstreamOid] -> headOid == upstreamOid
+          _ -> False
+  return $ either (const False) id res
+
 -- Setup a Nixpkgs clone in $XDG_CACHE_DIR/nixpkgs
 -- Since we are going to have to fetch, git reset, clean, and commit, we setup a
 -- cache dir to avoid destroying any uncommitted work the user may have in PWD.
@@ -159,8 +176,10 @@ setupNixpkgs ghUser = do
   unless inNixpkgs do
     setCurrentDirectory fp
     _ <- runExceptT fetchIfStale
-    _ <- runExceptT $ cleanAndResetTo "master"
-    return ()
+    atMaster <- isAtUpstreamBranch "master"
+    unless atMaster do
+      _ <- runExceptT $ cleanAndResetTo "master"
+      return ()
   System.Posix.Env.setEnv "NIX_PATH" ("nixpkgs=" <> fp) True
 
 mergeBase :: IO Text
