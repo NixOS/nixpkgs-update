@@ -10,6 +10,8 @@ module Outpaths
     packageRebuilds,
     numPackageRebuilds,
     outpathReport,
+    parseResults,
+    lookupOutPathByRev,
   )
 where
 
@@ -22,9 +24,6 @@ import qualified Git
 import OurPrelude
 import qualified System.Directory
 import qualified System.Posix.Files as F
-import Text.Parsec (parse)
-import Text.Parser.Char
-import Text.Parser.Combinators
 import qualified Utils
 
 outPathsExpr :: Text
@@ -123,23 +122,15 @@ outPath = do
   liftIO $ putStrLn "[outpaths] eval end"
   pure result
 
-data Outpath = Outpath
-  { mayName :: Maybe Text,
-    storePath :: Text
-  }
-  deriving (Eq, Ord, Show)
-
+-- The updater compares the entire output column. Keeping its separators
+-- preserves output names, order and paths without parsing individual outputs.
 data ResultLine = ResultLine
-  { package :: Text,
-    architecture :: Text,
-    outpaths :: Vector Outpath
+  { package :: !Text,
+    architecture :: !Text,
+    outpaths :: !Text
   }
   deriving (Eq, Ord, Show)
 
--- Example query result line:
--- testInput :: Text
--- testInput =
---   "haskellPackages.amazonka-dynamodb-streams.x86_64-linux                        doc=/nix/store/m4rpsc9nx0qcflh9ni6qdlg6hbkwpicc-amazonka-dynamodb-streams-1.6.0-doc;/nix/store/rvd4zydr22a7j5kgnmg5x6695c7bgqbk-amazonka-dynamodb-streams-1.6.0\nhaskellPackages.agum.x86_64-darwin                                            doc=/nix/store/n526rc0pa5h0krdzsdni5agcpvcd3cb9-agum-2.7-doc;/nix/store/s59r75svbjm724q5iaprq4mln5k6wcr9-agum-2.7"
 currentOutpathSet :: (MonadIO m) => ExceptT Text m (Set ResultLine)
 currentOutpathSet = do
   rev <- Git.headRev
@@ -152,12 +143,10 @@ currentOutpathSet = do
       let file = dir <> "/" <> T.unpack rev
       liftIO $ T.writeFile file paths
       pure paths
-  parse parseResults "outpath" op & fmapL tshow & hoistEither
+  pure (parseResults op)
 
 currentOutpathSetUncached :: (MonadIO m) => ExceptT Text m (Set ResultLine)
-currentOutpathSetUncached = do
-  op <- outPath
-  parse parseResults "outpath" op & fmapL tshow & hoistEither
+currentOutpathSetUncached = parseResults <$> outPath
 
 lookupOutPathByRev :: (MonadIO m) => Text -> m (Maybe Text)
 lookupOutPathByRev rev = do
@@ -166,44 +155,29 @@ lookupOutPathByRev rev = do
   fileExists <- liftIO $ F.fileExist file
   case fileExists of
     False -> return Nothing
-    True -> do
-      paths <- liftIO $ readFile file
-      return $ Just $ T.pack paths
+    -- Finish decoding in the process locale before running any rewrite.
+    True -> Just <$> liftIO (T.readFile file)
 
 dummyOutpathSetBefore :: Text -> Set ResultLine
-dummyOutpathSetBefore attrPath = S.singleton (ResultLine attrPath "x86-64" (V.singleton (Outpath (Just "attrPath") "fakepath")))
+dummyOutpathSetBefore attrPath = S.singleton (ResultLine attrPath "x86-64" "attrPath=fakepath")
 
 dummyOutpathSetAfter :: Text -> Set ResultLine
-dummyOutpathSetAfter attrPath = S.singleton (ResultLine attrPath "x86-64" (V.singleton (Outpath (Just "attrPath") "fakepath-edited")))
+dummyOutpathSetAfter attrPath = S.singleton (ResultLine attrPath "x86-64" "attrPath=fakepath-edited")
 
-parseResults :: (CharParsing m) => m (Set ResultLine)
-parseResults = S.fromList <$> parseResultLine `sepEndBy` newline
-
-parseResultLine :: (CharParsing m) => m ResultLine
-parseResultLine =
-  ResultLine
-    <$> (T.dropWhileEnd (== '.') <$> parseAttrpath)
-    <*> parseArchitecture
-    <* spaces
-    <*> parseOutpaths
-
-parseAttrpath :: (CharParsing m) => m Text
-parseAttrpath = T.concat <$> many (try parseAttrpathPart)
-
-parseAttrpathPart :: (CharParsing m) => m Text
-parseAttrpathPart = T.snoc <$> (T.pack <$> many (noneOf ". ")) <*> char '.'
-
-parseArchitecture :: (CharParsing m) => m Text
-parseArchitecture = T.pack <$> many (noneOf " ")
-
-parseOutpaths :: (CharParsing m) => m (Vector Outpath)
-parseOutpaths = V.fromList <$> (parseOutpath `sepBy1` char ';')
-
-parseOutpath :: (CharParsing m) => m Outpath
-parseOutpath =
-  Outpath
-    <$> optional (try (T.pack <$> (many (noneOf "=\n") <* char '=')))
-    <*> (T.pack <$> many (noneOf ";\n"))
+-- Match the existing nix-env parser even on irregular cache entries.
+-- Only a literal space ends the attribute. Padding can include other
+-- whitespace, and a final newline introduces an empty record.
+parseResults :: Text -> Set ResultLine
+parseResults = S.fromList . rows
+  where
+    rows input =
+      let (attr, padded) = T.break (== ' ') input
+          (prefix, arch) = T.breakOnEnd "." attr
+          (paths, rest) = T.break (== '\n') (T.stripStart padded)
+          row = ResultLine (T.dropWhileEnd (== '.') prefix) arch paths
+       in row : case T.uncons rest of
+            Nothing -> []
+            Just (_, more) -> rows more
 
 packageRebuilds :: Set ResultLine -> Vector Text
 packageRebuilds = S.toList >>> fmap package >>> sort >>> V.fromList >>> V.uniq
