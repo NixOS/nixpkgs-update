@@ -20,7 +20,8 @@ where
 
 import CVE (CVE, cveID, cveLI)
 import qualified Check
-import Control.Exception (bracket)
+import Control.Exception (SomeAsyncException, SomeException, bracket, bracketOnError, bracket_, finally, throwIO)
+import qualified Control.Exception as Exception
 import Control.Monad.Writer (execWriterT, tell)
 import Data.Maybe (fromJust)
 import Data.Monoid (Alt (..))
@@ -30,7 +31,9 @@ import qualified Data.Text.IO as T
 import Data.Time.Calendar (showGregorian)
 import Data.Time.Clock (getCurrentTime, utctDay)
 import qualified Data.Vector as V
+import Foreign.C.Error (Errno (..), eACCES, eAGAIN)
 import qualified GH
+import GHC.IO.Exception (IOException (ioe_errno))
 import qualified Git
 import NVD (getCVEs, withVulnDB)
 import qualified Nix
@@ -39,8 +42,12 @@ import OurPrelude
 import qualified Outpaths
 import qualified Rewrite
 import qualified Skiplist
-import System.Directory (doesDirectoryExist, withCurrentDirectory)
+import System.Directory (doesDirectoryExist, doesPathExist, withCurrentDirectory)
+import System.IO (SeekMode (AbsoluteSeek))
 import System.Posix.Directory (createDirectory)
+import System.Posix.Files (stdFileMode)
+import System.Posix.IO (LockRequest (WriteLock), OpenMode (ReadWrite), closeFd, creat, defaultFileFlags, openFd, setLock)
+import System.Posix.Types (Fd)
 import Utils
   ( Boundary (..),
     Options (..),
@@ -727,19 +734,80 @@ updatePackage o updateInfo =
           log $ "[result] Success updating " <> updateInfoLine
           return ExitSuccess
 
+acquireWorktreeSlot :: FilePath -> IO (FilePath, Fd)
+acquireWorktreeSlot dir = go (0 :: Int)
+  where
+    go n = do
+      let lockPath = dir </> ("slot-" <> show n <> ".lock")
+          slotPath = dir </> ("slot-" <> show n)
+      mFd <-
+        bracketOnError
+          (openFd lockPath ReadWrite defaultFileFlags {creat = Just stdFileMode})
+          closeFd
+          ( \fd ->
+              (setLock fd (WriteLock, AbsoluteSeek, 0, 0) >> pure (Just fd))
+                `Exception.catch` \(e :: IOException) ->
+                  if isLockContention e
+                    then closeFd fd >> pure Nothing
+                    else throwIO e
+          )
+      case mFd of
+        Just fd -> pure (slotPath, fd)
+        Nothing -> go (n + 1)
+
+    isLockContention :: IOException -> Bool
+    isLockContention e =
+      case ioe_errno e of
+        Just errno -> Errno errno == eAGAIN || Errno errno == eACCES
+        Nothing -> False
+
 withWorktree :: Text -> Text -> UpdateEnv -> IO a -> IO a
-withWorktree branch attrpath updateEnv action = do
-  bracket
-    ( do
-        dir <- U.worktreeDir
-        let path = dir <> "/" <> T.unpack (T.replace ".lock" "_lock" attrpath)
-        Git.worktreeRemove path
-        Git.delete1 (branchName updateEnv)
-        Git.worktreeAdd path branch updateEnv
-        pure path
-    )
-    ( \path -> do
-        Git.worktreeRemove path
-        Git.delete1 (branchName updateEnv)
-    )
-    (\path -> withCurrentDirectory path action)
+withWorktree branch _attrpath updateEnv action = do
+  dir <- U.worktreeDir
+  targetCommit <-
+    if branch == "HEAD"
+      then either (const branch) id <$> runExceptT Git.headRev
+      else pure branch
+  bracket (acquireWorktreeSlot dir) (closeFd . snd) $ \(slotPath, _lockFd) ->
+    bracket_
+      (prepareWorktree slotPath targetCommit updateEnv)
+      (releaseWorktree slotPath targetCommit updateEnv)
+      (withCurrentDirectory slotPath action)
+  where
+    catchSync :: IO b -> (SomeException -> IO b) -> IO b
+    catchSync act onErr =
+      act `Exception.catch` \e ->
+        case Exception.fromException e of
+          Just (_ :: SomeAsyncException) -> throwIO e
+          Nothing -> onErr e
+
+    prepareWorktree :: FilePath -> Text -> UpdateEnv -> IO ()
+    prepareWorktree slotPath commitish ue = do
+      hasGit <- doesPathExist (slotPath </> ".git")
+      if hasGit
+        then
+          ( do
+              Git.worktreeCheckout slotPath (branchName ue) commitish
+              Git.worktreeClean slotPath
+          )
+            `catchSync` \_ -> recreateWorktree slotPath commitish ue
+        else recreateWorktree slotPath commitish ue
+
+    recreateWorktree :: FilePath -> Text -> UpdateEnv -> IO ()
+    recreateWorktree slotPath commitish ue = do
+      Git.makeWritableAndRemove slotPath
+      Git.worktreePrune
+      Git.delete1 (branchName ue)
+      Git.worktreeAdd slotPath commitish ue
+
+    releaseWorktree :: FilePath -> Text -> UpdateEnv -> IO ()
+    releaseWorktree slotPath commitish ue =
+      ( ( do
+            Git.worktreeDetach slotPath commitish
+            Git.worktreeClean slotPath
+        )
+          `catchSync` \_ -> do
+            Git.makeWritableAndRemove slotPath `catchSync` \_ -> pure ()
+            Git.worktreePrune `catchSync` \_ -> pure ()
+      )
+        `finally` Git.delete1 (branchName ue)
