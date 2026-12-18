@@ -30,5 +30,8 @@ concat <$> for ["gist", "git", "nix", "nixpkgs-review", "timeout", "tree"] \tool
 nixBuild :: String
 nixBuild = nix ++ "-build"
 
+nixEnv :: String
+nixEnv = nix ++ "-env"
+
 nixShell :: String
 nixShell = nix ++ "-shell"

@@ -95,7 +95,7 @@ lookupAttrPath :: (MonadIO m) => UpdateEnv -> ExceptT Text m Text
 lookupAttrPath updateEnv =
   -- lookup attrpath by nix-env
   ( proc
-      Tools.nix
+      Tools.nixEnv
       ( [ "-qa",
           (packageName updateEnv <> "-" <> oldVersion updateEnv) & T.unpack,
           "-f",
