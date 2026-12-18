@@ -15,6 +15,7 @@ module Update
     prMessage,
     sourceGithubAll,
     updatePackage,
+    withWorktree,
   )
 where
 
@@ -787,6 +788,7 @@ withWorktree branch _attrpath updateEnv action = do
       if hasGit
         then
           ( do
+              Git.worktreeResetState slotPath
               Git.worktreeCheckout slotPath (branchName ue) commitish
               Git.worktreeClean slotPath
           )
@@ -803,6 +805,7 @@ withWorktree branch _attrpath updateEnv action = do
     releaseWorktree :: FilePath -> Text -> UpdateEnv -> IO ()
     releaseWorktree slotPath commitish ue =
       ( ( do
+            Git.worktreeResetState slotPath
             Git.worktreeDetach slotPath commitish
             Git.worktreeClean slotPath
         )

@@ -21,6 +21,7 @@ module Git
     worktreeDetach,
     worktreeClean,
     worktreePrune,
+    worktreeResetState,
     worktreeRemove,
     makeWritableAndRemove,
   )
@@ -70,6 +71,33 @@ worktreeClean path =
 worktreePrune :: IO ()
 worktreePrune =
   runProcessNoIndexIssue_IO $ silently $ procGit ["worktree", "prune"]
+
+worktreeResetState :: FilePath -> IO ()
+worktreeResetState path = do
+  (scCode, scOut, _) <- readProcess $ procGit ["-C", path, "config", "--bool", "--get", "core.sparseCheckout"]
+  when (scCode == ExitSuccess && T.strip (bytestringToText scOut) == "true") $
+    runProcessNoIndexIssue_IO $
+      silently $
+        procGit ["-C", path, "sparse-checkout", "disable"]
+  lsOut <- readProcessStdoutNoIndexIssue_IO $ procGit ["-C", path, "ls-files", "-v", "-z"]
+  let entries = filter (not . BS.null) $ BS.split 0 (BSL.toStrict lsOut)
+      extractFlagged predTag =
+        [ BS.drop 2 entry
+        | entry <- entries,
+          BS.length entry >= 2,
+          BS.index entry 1 == 0x20,
+          predTag (BS.index entry 0)
+        ]
+      assumeUnchanged = extractFlagged (\b -> b >= 0x61 && b <= 0x7a)
+      skipWorktree = extractFlagged (\b -> b == 0x53 || b == 0x73)
+      clearFlag flag paths =
+        unless (null paths) $
+          let input = BSL.fromStrict (BS.intercalate "\0" paths <> "\0")
+           in runProcessNoIndexIssue_IO $
+                setStdin (byteStringInput input) $
+                  procGit ["-C", path, "update-index", flag, "-z", "--stdin"]
+  clearFlag "--no-assume-unchanged" assumeUnchanged
+  clearFlag "--no-skip-worktree" skipWorktree
 
 worktreeRemove :: FilePath -> IO ()
 worktreeRemove path = do
@@ -258,7 +286,11 @@ deleteBranchesEverywhere branches = do
 
 runProcessNoIndexIssue_IO ::
   ProcessConfig () () () -> IO ()
-runProcessNoIndexIssue_IO config = go
+runProcessNoIndexIssue_IO config = void $ readProcessStdoutNoIndexIssue_IO config
+
+readProcessStdoutNoIndexIssue_IO ::
+  ProcessConfig () () () -> IO BSL.ByteString
+readProcessStdoutNoIndexIssue_IO config = go
   where
     go = do
       (code, out, e) <- readProcess config
@@ -267,7 +299,7 @@ runProcessNoIndexIssue_IO config = go
           | "index.lock" `BS.isInfixOf` BSL.toStrict e -> do
               threadDelay 100000
               go
-        ExitSuccess -> return ()
+        ExitSuccess -> return out
         ExitFailure _ -> throw $ ExitCodeException code config out e
 
 runProcessNoIndexIssue_ ::
