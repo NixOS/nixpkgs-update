@@ -160,22 +160,13 @@ buildCmd :: Text -> ProcessConfig () () ()
 buildCmd attrPath =
   silently $ proc Tools.nixBuild (nixBuildOptions ++ ["-A", attrPath & T.unpack])
 
-log :: Text -> ProcessConfig () () ()
-log attrPath = proc Tools.nix (["--extra-experimental-features", "nix-command", "log", "-f", ".", attrPath & T.unpack] <> nixCommonOptions)
-
 build :: (MonadIO m) => Text -> ExceptT Text m ()
-build attrPath =
-  (buildCmd attrPath & runProcess_ & tryIOTextET)
-    <|> ( do
-            _ <- buildFailedLog
-            throwE "nix log failed trying to get build logs "
-        )
-  where
-    buildFailedLog = do
-      buildLog <-
-        ourReadProcessInterleaved_ (log attrPath)
-          & fmap (T.lines >>> reverse >>> take 30 >>> reverse >>> T.unlines)
-      throwE ("nix build failed.\n" <> buildLog <> " ")
+build attrPath = do
+  (exitCode, output) <-
+    ourReadProcessInterleaved $
+      proc Tools.nixBuild (nixBuildOptions ++ ["--no-build-output", "-A", T.unpack attrPath])
+  when (exitCode /= ExitSuccess) $
+    throwE ("nix build failed.\n" <> (T.lines >>> reverse >>> take 50 >>> reverse >>> T.unlines) output)
 
 numberOfFetchers :: Text -> Int
 numberOfFetchers derivationContents =
