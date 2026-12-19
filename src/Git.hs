@@ -12,6 +12,7 @@ module Git
     fetch,
     fetchIfStale,
     headRev,
+    hasCleanTrackedWorktreeAt,
     push,
     nixpkgsDir,
     setupNixpkgs,
@@ -141,6 +142,26 @@ nixpkgsDir = do
     then getCurrentDirectory
     else getUserCacheDir "nixpkgs"
 
+hasCleanTrackedWorktreeAt :: Text -> IO Bool
+hasCleanTrackedWorktreeAt branch = do
+  res <- runExceptT $ do
+    currentBranch <-
+      T.strip <$> readProcessInterleavedNoIndexIssue_ (procGit ["symbolic-ref", "--short", "HEAD"])
+    if currentBranch /= branch
+      then return False
+      else do
+        revs <-
+          T.lines . T.strip
+            <$> readProcessInterleavedNoIndexIssue_ (procGit ["rev-parse", "HEAD", T.unpack ("upstream/" <> branch)])
+        case revs of
+          [headOid, upstreamOid] | headOid == upstreamOid -> do
+            statusOut <-
+              readProcessInterleavedNoIndexIssue_
+                (procGit ["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"])
+            return $ T.null statusOut
+          _ -> return False
+  return $ either (const False) id res
+
 -- Setup a Nixpkgs clone in $XDG_CACHE_DIR/nixpkgs
 -- Since we are going to have to fetch, git reset, clean, and commit, we setup a
 -- cache dir to avoid destroying any uncommitted work the user may have in PWD.
@@ -159,8 +180,14 @@ setupNixpkgs ghUser = do
   unless inNixpkgs do
     setCurrentDirectory fp
     _ <- runExceptT fetchIfStale
-    _ <- runExceptT $ cleanAndResetTo "master"
-    return ()
+    cleanTracked <- hasCleanTrackedWorktreeAt "master"
+    if cleanTracked
+      then do
+        _ <- runExceptT $ runProcessNoIndexIssue_ clean
+        return ()
+      else do
+        _ <- runExceptT $ cleanAndResetTo "master"
+        return ()
   System.Posix.Env.setEnv "NIX_PATH" ("nixpkgs=" <> fp) True
 
 mergeBase :: IO Text

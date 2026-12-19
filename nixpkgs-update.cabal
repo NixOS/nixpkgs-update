@@ -173,6 +173,7 @@ test-suite spec
   other-modules:
       CheckSpec
       DoctestSpec
+      GitSpec
       ProcessSpec
       UpdateSpec
       UtilsSpec
