@@ -17,12 +17,19 @@ module Git
     setupNixpkgs,
     Git.show,
     worktreeAdd,
+    worktreeCheckout,
+    worktreeDetach,
+    worktreeClean,
+    worktreePrune,
+    worktreeResetState,
     worktreeRemove,
+    makeWritableAndRemove,
   )
 where
 
 import Control.Concurrent
 import Control.Exception
+import Data.Bits ((.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.Text as T
@@ -31,11 +38,12 @@ import Data.Time.Clock (addUTCTime, getCurrentTime)
 import qualified Data.Vector as V
 import qualified NixpkgsUpdate.Tools as Tools
 import OurPrelude hiding (throw)
-import System.Directory (doesDirectoryExist, doesFileExist, getCurrentDirectory, getModificationTime, setCurrentDirectory)
+import System.Directory (doesDirectoryExist, doesFileExist, getCurrentDirectory, getModificationTime, listDirectory, removePathForcibly, setCurrentDirectory)
 import System.Environment.XDG.BaseDir (getUserCacheDir)
 import System.Exit ()
 import System.IO.Error (tryIOError)
 import System.Posix.Env (setEnv)
+import System.Posix.Files (fileMode, getSymbolicLinkStatus, isDirectory, isSymbolicLink, ownerModes, ownerWriteMode, setFileMode)
 import Utils (Options (..), UpdateEnv (..), branchName, branchPrefix)
 
 procGit :: [String] -> ProcessConfig () () ()
@@ -48,12 +56,81 @@ worktreeAdd :: FilePath -> Text -> UpdateEnv -> IO ()
 worktreeAdd path commitish updateEnv =
   runProcessNoIndexIssue_IO $ silently $ procGit ["worktree", "add", "-b", T.unpack (branchName updateEnv), path, T.unpack commitish]
 
+worktreeCheckout :: FilePath -> Text -> Text -> IO ()
+worktreeCheckout path branch commitish =
+  runProcessNoIndexIssue_IO $ silently $ procGit ["-C", path, "checkout", "-f", "-B", T.unpack branch, T.unpack commitish]
+
+worktreeDetach :: FilePath -> Text -> IO ()
+worktreeDetach path commitish =
+  runProcessNoIndexIssue_IO $ silently $ procGit ["-C", path, "checkout", "-f", "--detach", T.unpack commitish]
+
+worktreeClean :: FilePath -> IO ()
+worktreeClean path =
+  runProcessNoIndexIssue_IO $ silently $ procGit ["-C", path, "clean", "-ffdx"]
+
+worktreePrune :: IO ()
+worktreePrune =
+  runProcessNoIndexIssue_IO $ silently $ procGit ["worktree", "prune"]
+
+worktreeResetState :: FilePath -> IO ()
+worktreeResetState path = do
+  (scCode, scOut, _) <- readProcess $ procGit ["-C", path, "config", "--bool", "--get", "core.sparseCheckout"]
+  when (scCode == ExitSuccess && T.strip (bytestringToText scOut) == "true") $
+    runProcessNoIndexIssue_IO $
+      silently $
+        procGit ["-C", path, "sparse-checkout", "disable"]
+  lsOut <- readProcessStdoutNoIndexIssue_IO $ procGit ["-C", path, "ls-files", "-v", "-z"]
+  let entries = filter (not . BS.null) $ BS.split 0 (BSL.toStrict lsOut)
+      extractFlagged predTag =
+        [ BS.drop 2 entry
+        | entry <- entries,
+          BS.length entry >= 2,
+          BS.index entry 1 == 0x20,
+          predTag (BS.index entry 0)
+        ]
+      assumeUnchanged = extractFlagged (\b -> b >= 0x61 && b <= 0x7a)
+      skipWorktree = extractFlagged (\b -> b == 0x53 || b == 0x73)
+      clearFlag flag paths =
+        unless (null paths) $
+          let input = BSL.fromStrict (BS.intercalate "\0" paths <> "\0")
+           in runProcessNoIndexIssue_IO $
+                setStdin (byteStringInput input) $
+                  procGit ["-C", path, "update-index", flag, "-z", "--stdin"]
+  clearFlag "--no-assume-unchanged" assumeUnchanged
+  clearFlag "--no-skip-worktree" skipWorktree
+
 worktreeRemove :: FilePath -> IO ()
 worktreeRemove path = do
   exist <- doesDirectoryExist path
   if exist
     then runProcessNoIndexIssue_IO $ silently $ procGit ["worktree", "remove", "--force", path]
     else return ()
+
+makeWritableAndRemove :: FilePath -> IO ()
+makeWritableAndRemove path = do
+  mStatus <- tryIOError (getSymbolicLinkStatus path)
+  case mStatus of
+    Left _ -> pure ()
+    Right _ -> do
+      makeTreeWritable path
+      removePathForcibly path
+  where
+    makeTreeWritable :: FilePath -> IO ()
+    makeTreeWritable p = do
+      mSt <- tryIOError (getSymbolicLinkStatus p)
+      case mSt of
+        Left _ -> pure ()
+        Right st
+          | isSymbolicLink st -> pure ()
+          | isDirectory st -> do
+              _ <- tryIOError $ setFileMode p (fileMode st .|. ownerModes)
+              mEntries <- tryIOError (listDirectory p)
+              case mEntries of
+                Left _ -> pure ()
+                Right entries -> mapM_ (makeTreeWritable . (p </>)) entries
+          | otherwise -> do
+              _ <- tryIOError $ setFileMode p (fileMode st .|. ownerWriteMode)
+              pure ()
 
 checkout :: Text -> Text -> ProcessConfig () () ()
 checkout branch target =
@@ -209,7 +286,11 @@ deleteBranchesEverywhere branches = do
 
 runProcessNoIndexIssue_IO ::
   ProcessConfig () () () -> IO ()
-runProcessNoIndexIssue_IO config = go
+runProcessNoIndexIssue_IO config = void $ readProcessStdoutNoIndexIssue_IO config
+
+readProcessStdoutNoIndexIssue_IO ::
+  ProcessConfig () () () -> IO BSL.ByteString
+readProcessStdoutNoIndexIssue_IO config = go
   where
     go = do
       (code, out, e) <- readProcess config
@@ -218,7 +299,7 @@ runProcessNoIndexIssue_IO config = go
           | "index.lock" `BS.isInfixOf` BSL.toStrict e -> do
               threadDelay 100000
               go
-        ExitSuccess -> return ()
+        ExitSuccess -> return out
         ExitFailure _ -> throw $ ExitCodeException code config out e
 
 runProcessNoIndexIssue_ ::
