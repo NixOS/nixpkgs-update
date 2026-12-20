@@ -134,6 +134,14 @@ attrPathList =
     eq "unbound-full" "same as unbound",
     eq "unbound-with-systemd" "same as unbound",
     eq "helmfile-wrapped" "same as helmfile"
+
+    eq "calico-apiserver" "same as calicoctl",
+    eq "calico-app-policy" "same as calicoctl",
+    eq "calico-cni-plugin" "same as calicoctl",
+    eq "calico-kube-controllers" "same as calicoctl",
+    eq "calico-pod2daemon" "same as calicoctl",
+    eq "calico-typha" "same as calicoctl",
+    eq "confd-calico" "same as calicoctl"
   ]
 
 nameList :: Skiplist
