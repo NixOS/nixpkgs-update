@@ -258,7 +258,7 @@ nixCommonOptions :: [String]
 nixCommonOptions =
   [ "--arg",
     "config",
-    "{ allowUnfree = true; allowAliases = false; }",
+    "{ allowUnfree = true; allowInsecurePredicate = _: true; allowAliases = false; }",
     "--arg",
     "overlays",
     "[ ]"
