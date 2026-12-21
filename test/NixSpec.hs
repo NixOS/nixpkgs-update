@@ -95,7 +95,7 @@ spec = do
       config `shouldSatisfy` maybe False (List.isInfixOf "allowAliases = false")
       config `shouldSatisfy` maybe False (List.isInfixOf "allowUnsupportedSystem = true")
 
-containsSequence :: Eq a => [a] -> [a] -> Bool
+containsSequence :: (Eq a) => [a] -> [a] -> Bool
 containsSequence needle haystack =
   any (needle `List.isPrefixOf`) (List.tails haystack)
 
