@@ -16,7 +16,9 @@ module Utils
     getGithubToken,
     getGithubUser,
     logDir,
+    nixBuildOptionsWith,
     nixBuildOptions,
+    nixCommonOptionsAllowUnsupported,
     nixCommonOptions,
     parseUpdates,
     prTitle,
@@ -256,21 +258,28 @@ srcOrMain et attrPath = et (attrPath <> ".src") <|> et (attrPath <> ".originalSr
 
 nixCommonOptions :: [String]
 nixCommonOptions =
+  nixCommonOptionsWithConfig "{ allowUnfree = true; allowAliases = false; }"
+
+nixCommonOptionsAllowUnsupported :: [String]
+nixCommonOptionsAllowUnsupported =
+  nixCommonOptionsWithConfig "{ allowUnfree = true; allowAliases = false; allowUnsupportedSystem = true; }"
+
+nixCommonOptionsWithConfig :: String -> [String]
+nixCommonOptionsWithConfig config =
   [ "--arg",
     "config",
-    "{ allowUnfree = true; allowAliases = false; }",
+    config,
     "--arg",
     "overlays",
     "[ ]"
   ]
 
 nixBuildOptions :: [String]
-nixBuildOptions =
-  [ "--option",
-    "sandbox",
-    "true"
-  ]
-    <> nixCommonOptions
+nixBuildOptions = nixBuildOptionsWith nixCommonOptions
+
+nixBuildOptionsWith :: [String] -> [String]
+nixBuildOptionsWith commonOptions =
+  ["--option", "sandbox", "true"] <> commonOptions
 
 runLog ::
   (Member (Embed IO) r) =>

@@ -5,6 +5,10 @@ module Nix
   ( assertNewerVersion,
     assertOldVersionOn,
     build,
+    buildForUpdate,
+    buildWith,
+    BuildPolicy (..),
+    BuildOutcome (..),
     getAttr,
     getAttrString,
     getChangelog,
@@ -18,6 +22,7 @@ module Nix
     getSrcUrl,
     hasPatchNamed,
     hasUpdateScript,
+    isUnsupportedHostPlatformFailure,
     lookupAttrPath,
     numberOfFetchers,
     numberOfHashes,
@@ -33,10 +38,16 @@ import qualified Data.Text as T
 import qualified Git
 import qualified NixpkgsUpdate.Tools as Tools
 import OurPrelude
-import System.Exit ()
 import qualified System.Process.Typed as TP
-import Utils (UpdateEnv (..), nixBuildOptions, nixCommonOptions, srcOrMain)
-import Prelude hiding (log)
+import Utils
+  ( UpdateEnv (..),
+    nixBuildOptions,
+    nixBuildOptionsWith,
+    nixCommonOptions,
+    nixCommonOptionsAllowUnsupported,
+    srcOrMain,
+  )
+import Prelude
 
 nixEvalApply ::
   (MonadIO m) =>
@@ -156,26 +167,57 @@ getSrcUrl =
   srcOrMain
     (nixEvalApplyRaw "p: builtins.elemAt p.drvAttrs.urls 0")
 
-buildCmd :: Text -> ProcessConfig () () ()
-buildCmd attrPath =
-  silently $ proc Tools.nixBuild (nixBuildOptions ++ ["-A", attrPath & T.unpack])
+data BuildPolicy = StrictBuild | RetryUnsupported
+  deriving (Eq, Show)
 
-log :: Text -> ProcessConfig () () ()
-log attrPath = proc Tools.nix (["--extra-experimental-features", "nix-command", "log", "-f", ".", attrPath & T.unpack] <> nixCommonOptions)
+data BuildOutcome = BuiltNormally | BuiltWithAllowUnsupportedSystem
+  deriving (Eq, Show)
+
+buildArgs :: [String] -> Text -> [String]
+buildArgs buildOptions attrPath = buildOptions ++ ["-A", T.unpack attrPath]
+
+runCommand :: (MonadIO m) => String -> [String] -> ExceptT Text m (ExitCode, Text)
+runCommand cmd args = ourReadProcessInterleaved (proc cmd args)
 
 build :: (MonadIO m) => Text -> ExceptT Text m ()
-build attrPath =
-  (buildCmd attrPath & runProcess_ & tryIOTextET)
-    <|> ( do
-            _ <- buildFailedLog
-            throwE "nix log failed trying to get build logs "
-        )
+build = void . buildWith runCommand StrictBuild
+
+buildForUpdate :: (MonadIO m) => Text -> ExceptT Text m BuildOutcome
+buildForUpdate = buildWith runCommand RetryUnsupported
+
+isUnsupportedHostPlatformFailure :: Text -> Bool
+isUnsupportedHostPlatformFailure =
+  T.isInfixOf "not available on the requested hostPlatform"
+
+buildWith ::
+  (Monad m) =>
+  (String -> [String] -> ExceptT Text m (ExitCode, Text)) ->
+  BuildPolicy ->
+  Text ->
+  ExceptT Text m BuildOutcome
+buildWith runCmd policy attrPath = attempt BuiltNormally nixCommonOptions
   where
-    buildFailedLog = do
-      buildLog <-
-        ourReadProcessInterleaved_ (log attrPath)
-          & fmap (T.lines >>> reverse >>> take 30 >>> reverse >>> T.unlines)
-      throwE ("nix build failed.\n" <> buildLog <> " ")
+    attempt outcome commonOptions = do
+      (exitCode, buildOutput) <- runCmd Tools.nixBuild (buildArgs (nixBuildOptionsWith commonOptions) attrPath)
+      case exitCode of
+        ExitSuccess -> pure outcome
+        -- Evaluation errors can precede more than 30 lines of advice and
+        -- have no build log. Classify the original output before reporting.
+        ExitFailure _
+          | policy == RetryUnsupported,
+            outcome == BuiltNormally,
+            isUnsupportedHostPlatformFailure buildOutput ->
+              attempt BuiltWithAllowUnsupportedSystem nixCommonOptionsAllowUnsupported
+          | otherwise -> do
+              let logArgs = ["--extra-experimental-features", "nix-command", "log", "-f", ".", T.unpack attrPath] <> commonOptions
+              logResult <- lift $ runExceptT (runCmd Tools.nix logArgs)
+              let details = case logResult of
+                    Right (ExitSuccess, buildLog) -> buildLog
+                    _ -> buildOutput
+              throwE ("nix build failed.\n" <> lastBuildLines details <> " ")
+
+    lastBuildLines =
+      T.lines >>> reverse >>> take 30 >>> reverse >>> T.unlines
 
 numberOfFetchers :: Text -> Int
 numberOfFetchers derivationContents =
@@ -220,7 +262,7 @@ getHashFromBuild :: (MonadIO m) => Text -> ExceptT Text m Text
 getHashFromBuild =
   srcOrMain
     ( \attrPath -> do
-        (exitCode, _, stderr) <- buildCmd attrPath & readProcess
+        (exitCode, _, stderr) <- proc Tools.nixBuild (buildArgs nixBuildOptions attrPath) & readProcess
         when (exitCode == ExitSuccess) $ throwE "build succeeded unexpectedly"
         let stdErrText = bytestringToText stderr
         let firstSplit = T.splitOn "got:    " stdErrText
