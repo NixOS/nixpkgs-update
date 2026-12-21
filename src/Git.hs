@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TemplateHaskell #-}
 
 module Git
   ( findAutoUpdateBranchMessage,
@@ -26,12 +25,11 @@ import Control.Concurrent
 import Control.Exception
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
-import Data.Maybe (fromJust)
 import qualified Data.Text as T
 import qualified Data.Text.IO as T
 import Data.Time.Clock (addUTCTime, getCurrentTime)
 import qualified Data.Vector as V
-import Language.Haskell.TH.Env (envQ)
+import qualified NixpkgsUpdate.Tools as Tools
 import OurPrelude hiding (throw)
 import System.Directory (doesDirectoryExist, doesFileExist, getCurrentDirectory, getModificationTime, setCurrentDirectory)
 import System.Environment.XDG.BaseDir (getUserCacheDir)
@@ -40,11 +38,8 @@ import System.IO.Error (tryIOError)
 import System.Posix.Env (setEnv)
 import Utils (Options (..), UpdateEnv (..), branchName, branchPrefix)
 
-bin :: String
-bin = fromJust ($$(envQ "GIT") :: Maybe String) <> "/bin/git"
-
 procGit :: [String] -> ProcessConfig () () ()
-procGit = proc bin
+procGit = proc Tools.git
 
 clean :: ProcessConfig () () ()
 clean = silently $ procGit ["clean", "-fdx"]
@@ -80,7 +75,7 @@ deleteOrigin :: [Text] -> ProcessConfig () () ()
 deleteOrigin branches =
   silently $ procGit (["push", "origin", "--delete"] ++ fmap T.unpack branches)
 
-cleanAndResetTo :: MonadIO m => Text -> ExceptT Text m ()
+cleanAndResetTo :: (MonadIO m) => Text -> ExceptT Text m ()
 cleanAndResetTo branch =
   let target = "upstream/" <> branch
    in do
@@ -90,19 +85,19 @@ cleanAndResetTo branch =
         runProcessNoIndexIssue_ $ reset target
         runProcessNoIndexIssue_ clean
 
-show :: MonadIO m => Text -> Text -> ExceptT Text m Text
+show :: (MonadIO m) => Text -> Text -> ExceptT Text m Text
 show branch file =
   readProcessInterleavedNoIndexIssue_ $ silently $ procGit ["show", T.unpack ("remotes/upstream/" <> branch <> ":" <> file)]
 
-diff :: MonadIO m => Text -> ExceptT Text m Text
+diff :: (MonadIO m) => Text -> ExceptT Text m Text
 diff branch = readProcessInterleavedNoIndexIssue_ $ procGit ["diff", T.unpack branch]
 
-diffFileNames :: MonadIO m => Text -> ExceptT Text m [Text]
+diffFileNames :: (MonadIO m) => Text -> ExceptT Text m [Text]
 diffFileNames branch =
   readProcessInterleavedNoIndexIssue_ (procGit ["diff", T.unpack branch, "--name-only"])
     & fmapRT T.lines
 
-staleFetchHead :: MonadIO m => m Bool
+staleFetchHead :: (MonadIO m) => m Bool
 staleFetchHead =
   liftIO $ do
     nixpkgsGit <- getUserCacheDir "nixpkgs"
@@ -116,16 +111,16 @@ staleFetchHead =
         fetchedLast <- getModificationTime fetchHead
         return (fetchedLast < oneHourAgo)
 
-fetchIfStale :: MonadIO m => ExceptT Text m ()
+fetchIfStale :: (MonadIO m) => ExceptT Text m ()
 fetchIfStale = whenM staleFetchHead fetch
 
-fetch :: MonadIO m => ExceptT Text m ()
+fetch :: (MonadIO m) => ExceptT Text m ()
 fetch =
   runProcessNoIndexIssue_ $
     silently $
       procGit ["fetch", "-q", "--prune", "--multiple", "upstream", "origin"]
 
-push :: MonadIO m => UpdateEnv -> ExceptT Text m ()
+push :: (MonadIO m) => UpdateEnv -> ExceptT Text m ()
 push updateEnv =
   runProcessNoIndexIssue_
     ( procGit
@@ -176,7 +171,7 @@ mergeBase = do
 
 -- Return Nothing if a remote branch for this package doesn't exist. If a
 -- branch does exist, return a Just of its last commit message.
-findAutoUpdateBranchMessage :: MonadIO m => Text -> ExceptT Text m (Maybe Text)
+findAutoUpdateBranchMessage :: (MonadIO m) => Text -> ExceptT Text m (Maybe Text)
 findAutoUpdateBranchMessage pName = do
   remoteBranches <-
     readProcessInterleavedNoIndexIssue_ (procGit ["branch", "--remote", "--format=%(refname:short) %(subject)"])
@@ -190,11 +185,11 @@ inNixpkgsRepo = do
   currentDir <- getCurrentDirectory
   doesFileExist (currentDir <> "/nixos/release.nix")
 
-commit :: MonadIO m => Text -> ExceptT Text m ()
+commit :: (MonadIO m) => Text -> ExceptT Text m ()
 commit ref =
   runProcessNoIndexIssue_ (procGit ["commit", "-am", T.unpack ref])
 
-headRev :: MonadIO m => ExceptT Text m Text
+headRev :: (MonadIO m) => ExceptT Text m Text
 headRev = T.strip <$> readProcessInterleavedNoIndexIssue_ (procGit ["rev-parse", "HEAD"])
 
 deleteBranchesEverywhere :: Vector Text -> IO ()
@@ -227,7 +222,7 @@ runProcessNoIndexIssue_IO config = go
         ExitFailure _ -> throw $ ExitCodeException code config out e
 
 runProcessNoIndexIssue_ ::
-  MonadIO m => ProcessConfig () () () -> ExceptT Text m ()
+  (MonadIO m) => ProcessConfig () () () -> ExceptT Text m ()
 runProcessNoIndexIssue_ config = tryIOTextET go
   where
     go = do
@@ -241,7 +236,7 @@ runProcessNoIndexIssue_ config = tryIOTextET go
         ExitFailure _ -> throw $ ExitCodeException code config out e
 
 readProcessInterleavedNoIndexIssue_ ::
-  MonadIO m => ProcessConfig () () () -> ExceptT Text m Text
+  (MonadIO m) => ProcessConfig () () () -> ExceptT Text m Text
 readProcessInterleavedNoIndexIssue_ config = tryIOTextET go
   where
     go = do

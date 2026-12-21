@@ -1,10 +1,10 @@
 cabal-version: 2.2
 
--- This file has been generated from package.yaml by hpack version 0.38.2.
+-- This file has been generated from package.yaml by hpack version 0.38.3.
 --
 -- see: https://github.com/sol/hpack
 --
--- hash: 216d241b554fc46ae5c7bcb1605ea89df7993f629b942a8f243338d52cb49301
+-- hash: 2704af9f5d5c8b60f2e0e1a6fb32deea395c003b784b4b5e30618c36d4fc482e
 
 name:           nixpkgs-update
 version:        0.4.0
@@ -19,8 +19,7 @@ copyright:      2018-2022 Ryan Mulligan et al.
 license:        CC0-1.0
 license-file:   LICENSE
 build-type:     Simple
-extra-source-files:
-    README.md
+extra-source-files: README.md test_data/*.md test_data/*.nix
 
 source-repository head
   type: git
@@ -37,6 +36,7 @@ library
       Git
       Nix
       NixpkgsReview
+      NixpkgsUpdate.Tools
       NVD
       NVDRules
       OurPrelude
@@ -95,7 +95,6 @@ library
     , template-haskell
     , temporary
     , text
-    , th-env
     , time
     , transformers
     , typed-process
@@ -157,7 +156,6 @@ executable nixpkgs-update
     , template-haskell
     , temporary
     , text
-    , th-env
     , time
     , transformers
     , typed-process
@@ -176,6 +174,7 @@ test-suite spec
       CheckSpec
       DoctestSpec
       NixSpec
+      ProcessSpec
       UpdateSpec
       UtilsSpec
   hs-source-dirs:
@@ -229,7 +228,6 @@ test-suite spec
     , template-haskell
     , temporary
     , text
-    , th-env
     , time
     , transformers
     , typed-process

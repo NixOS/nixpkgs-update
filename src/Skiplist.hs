@@ -149,9 +149,6 @@ nameList =
     infixOf "xfce" "@volth asked to not update xfce",
     infixOf "cmake-cursesUI-qt4UI" "Derivation file is complicated",
     infixOf "iana-etc" "@mic92 takes care of this package",
-    infixOf
-      "checkbashism"
-      "needs to be fixed, see https://github.com/NixOS/nixpkgs/pull/39552",
     eq "isl" "multi-version long building package",
     infixOf "qscintilla" "https://github.com/NixOS/nixpkgs-update/issues/51",
     eq "itstool" "https://github.com/NixOS/nixpkgs/pull/41339",
@@ -216,7 +213,7 @@ contentList =
     infixOf "bundlerEnv" "Derivation contains bundlerEnv",
     infixOf "buildPerlPackage" "Derivation contains buildPerlPackage",
     -- Specific skips for classes of packages
-    infixOf "teams.gnome" "Do not update GNOME during a release cycle",
+    ((\input -> T.isInfixOf "teams.gnome" input && not (T.isInfixOf "teams.gnome-" input)), "Do not update GNOME during a release cycle"),
     infixOf "https://downloads.haskell.org/ghc/" "GHC packages are versioned per file"
   ]
 
@@ -269,7 +266,7 @@ infixOf part reason = ((part `T.isInfixOf`), reason)
 eq :: Text -> Text -> (Text -> Bool, Text)
 eq part reason = ((part ==), reason)
 
-python :: Monad m => Int -> Text -> ExceptT Text m ()
+python :: (Monad m) => Int -> Text -> ExceptT Text m ()
 python numPackageRebuilds derivationContents =
   tryAssert
     ( "Python package with too many package rebuilds "

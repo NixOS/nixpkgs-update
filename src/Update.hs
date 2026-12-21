@@ -67,7 +67,7 @@ alsoLogToAttrPath attrPath topLevelLog url = do
     topLevelLog text
     attrPathLog text
 
-log' :: MonadIO m => FilePath -> Text -> m ()
+log' :: (MonadIO m) => FilePath -> Text -> m ()
 log' logFile msg = liftIO $ T.appendFile logFile (msg <> "\n")
 
 attrPathLogFilePath :: Text -> IO String
@@ -397,7 +397,7 @@ publishPackage log updateEnv oldSrcUrl newSrcUrl attrPath result opReport prBase
   commitRev <- Git.headRev
   nixpkgsReviewMsg <-
     if prBase /= "staging" && (runNixpkgsReview . options $ updateEnv)
-      then liftIO $ NixpkgsReview.runReport log commitRev
+      then liftIO $ NixpkgsReview.runReport log commitRev $ nixpkgsReviewOptions . options $ updateEnv
       else return ""
   -- Try to push it three times
   -- (these pushes use --force, so it doesn't matter if branchExists is True)
@@ -617,7 +617,7 @@ prMessage updateEnv metaDescription metaHomepage metaChangelog rewriteMsgs relea
     |]
 
 assertNotUpdatedOn ::
-  MonadIO m => UpdateEnv -> Text -> Text -> ExceptT Text m ()
+  (MonadIO m) => UpdateEnv -> Text -> Text -> ExceptT Text m ()
 assertNotUpdatedOn updateEnv derivationFile branch = do
   derivationContents <- Git.show branch derivationFile
   Nix.assertOldVersionOn updateEnv branch derivationContents
@@ -694,7 +694,7 @@ isBot updateEnv =
   let o = options updateEnv
    in batchUpdate o && "r-ryantm" == (GH.untagName $ githubUser o)
 
-doCache :: MonadIO m => (Text -> m ()) -> UpdateEnv -> Text -> ExceptT Text m Text
+doCache :: (MonadIO m) => (Text -> m ()) -> UpdateEnv -> Text -> ExceptT Text m Text
 doCache log updateEnv resultPath =
   if isBot updateEnv
     then do
@@ -722,20 +722,24 @@ updatePackage ::
   Options ->
   Text ->
   IO ExitCode
-updatePackage o updateInfo = do
-  let (p, oldV, newV, url) = head (rights (parseUpdates updateInfo))
-  let updateInfoLine = (p <> " " <> oldV <> " -> " <> newV <> fromMaybe "" (fmap (" " <>) url))
-  let updateEnv = UpdateEnv p oldV newV url o
-  let log = T.putStrLn
-  liftIO $ notifyOptions log o
-  updated <- updatePackageBatch log updateInfoLine updateEnv
-  case updated of
-    UpdatePackageFailure -> do
-      log $ "[result] Failed to update " <> updateInfoLine
+updatePackage o updateInfo =
+  case rights (parseUpdates updateInfo) of
+    [] -> do
+      T.putStrLn "Failed to parse update info"
       return $ ExitFailure 1
-    UpdatePackageSuccess -> do
-      log $ "[result] Success updating " <> updateInfoLine
-      return ExitSuccess
+    (p, oldV, newV, url) : _ -> do
+      let updateInfoLine = p <> " " <> oldV <> " -> " <> newV <> maybe "" (" " <>) url
+          updateEnv = UpdateEnv p oldV newV url o
+          log = T.putStrLn
+      notifyOptions log o
+      updated <- updatePackageBatch log updateInfoLine updateEnv
+      case updated of
+        UpdatePackageFailure -> do
+          log $ "[result] Failed to update " <> updateInfoLine
+          return $ ExitFailure 1
+        UpdatePackageSuccess -> do
+          log $ "[result] Success updating " <> updateInfoLine
+          return ExitSuccess
 
 withWorktree :: Text -> Text -> UpdateEnv -> IO a -> IO a
 withWorktree branch attrpath updateEnv action = do

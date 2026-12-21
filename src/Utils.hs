@@ -16,7 +16,7 @@ module Utils
     getGithubToken,
     getGithubUser,
     logDir,
-    nixBuildOptionsAllowUnsupported,
+    nixBuildOptionsWith,
     nixBuildOptions,
     nixCommonOptionsAllowUnsupported,
     nixCommonOptions,
@@ -34,7 +34,10 @@ module Utils
 where
 
 import Data.Bits ((.|.))
+import Data.Char
+import Data.Map (Map)
 import Data.Maybe (fromJust)
+import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.IO as T
 import Database.SQLite.Simple (ResultError (..), SQLData (..))
@@ -98,7 +101,7 @@ readField f@(Field (SQLText t) _) =
     Left e -> returnError ConversionFailed f $ "read error: " <> e
 readField f = returnError ConversionFailed f "expecting SQLText column type"
 
-showField :: Show a => a -> SQLData
+showField :: (Show a) => a -> SQLData
 showField = toField . show
 
 instance FromField VersionMatcher where
@@ -115,7 +118,8 @@ data Options = Options
     makeCVEReport :: Bool,
     runNixpkgsReview :: Bool,
     calculateOutpaths :: Bool,
-    attrpath :: Bool
+    attrpath :: Bool,
+    nixpkgsReviewOptions :: Map String String
   }
   deriving (Show)
 
@@ -127,7 +131,7 @@ data UpdateEnv = UpdateEnv
     options :: Options
   }
 
-whenBatch :: Applicative f => UpdateEnv -> f () -> f ()
+whenBatch :: (Applicative f) => UpdateEnv -> f () -> f ()
 whenBatch updateEnv = when (batchUpdate . options $ updateEnv)
 
 prTitle :: UpdateEnv -> Text -> Text
@@ -149,7 +153,7 @@ regDirMode =
     .|. otherReadMode
     .|. otherExecuteMode
 
-logsDirectory :: MonadIO m => ExceptT Text m FilePath
+logsDirectory :: (MonadIO m) => ExceptT Text m FilePath
 logsDirectory = do
   dir <-
     noteT "Could not get environment variable LOGS_DIRECTORY" $
@@ -165,7 +169,7 @@ logsDirectory = do
     )
   return dir
 
-cacheDir :: MonadIO m => m FilePath
+cacheDir :: (MonadIO m) => m FilePath
 cacheDir = do
   cacheDirectory <- liftIO $ lookupEnv "CACHE_DIRECTORY"
   xdgCacheHome <- liftIO $ fmap (fmap (\dir -> dir </> "nixpkgs-update")) $ lookupEnv "XDG_CACHE_HOME"
@@ -174,7 +178,7 @@ cacheDir = do
   liftIO $ createDirectoryIfMissing True dir
   return dir
 
-outpathCacheDir :: MonadIO m => m FilePath
+outpathCacheDir :: (MonadIO m) => m FilePath
 outpathCacheDir = do
   cache <- cacheDir
   let dir = cache </> "outpath"
@@ -188,7 +192,7 @@ worktreeDir = do
   createDirectoryIfMissing False dir
   return dir
 
-xdgRuntimeDir :: MonadIO m => ExceptT Text m FilePath
+xdgRuntimeDir :: (MonadIO m) => ExceptT Text m FilePath
 xdgRuntimeDir = do
   xDir <-
     noteT "Could not get environment variable XDG_RUNTIME_DIR" $
@@ -206,7 +210,7 @@ xdgRuntimeDir = do
     )
   return dir
 
-tmpRuntimeDir :: MonadIO m => ExceptT Text m FilePath
+tmpRuntimeDir :: (MonadIO m) => ExceptT Text m FilePath
 tmpRuntimeDir = do
   dir <- liftIO $ mkdtemp "nixpkgs-update"
   dirExists <- liftIO $ doesDirectoryExist dir
@@ -239,11 +243,17 @@ parseUpdates :: Text -> [Either Text (Text, Version, Version, Maybe URL)]
 parseUpdates = map (toTriple . T.words) . T.lines
   where
     toTriple :: [Text] -> Either Text (Text, Version, Version, Maybe URL)
-    toTriple [package, oldVer, newVer] = Right (package, oldVer, newVer, Nothing)
-    toTriple [package, oldVer, newVer, url] = Right (package, oldVer, newVer, Just url)
+    toTriple [package, oldVer, newVer] | isValidVersion oldVer, isValidVersion newVer = Right (package, oldVer, newVer, Nothing)
+    toTriple [package, oldVer, newVer, url] | isValidVersion oldVer, isValidVersion newVer = Right (package, oldVer, newVer, Just url)
     toTriple line = Left $ "Unable to parse update: " <> T.unwords line
 
-srcOrMain :: MonadIO m => (Text -> ExceptT Text m a) -> Text -> ExceptT Text m a
+    -- Versions get interpolated into Nix files in pretty unsanitized ways
+    -- right now, so we need to make sure they aren't too wild.
+    isValidVersion :: Version -> Bool
+    isValidVersion v = T.length v < 40 && T.all (\c -> generalCategory c < Space && c `S.notMember` sketchyChars) v
+    sketchyChars = S.fromList "\"#$'\\`"
+
+srcOrMain :: (MonadIO m) => (Text -> ExceptT Text m a) -> Text -> ExceptT Text m a
 srcOrMain et attrPath = et (attrPath <> ".src") <|> et (attrPath <> ".originalSrc") <|> et attrPath
 
 nixCommonOptions :: [String]
@@ -265,23 +275,14 @@ nixCommonOptionsWithConfig config =
   ]
 
 nixBuildOptions :: [String]
-nixBuildOptions =
-  [ "--option",
-    "sandbox",
-    "true"
-  ]
-    <> nixCommonOptions
+nixBuildOptions = nixBuildOptionsWith nixCommonOptions
 
-nixBuildOptionsAllowUnsupported :: [String]
-nixBuildOptionsAllowUnsupported =
-  [ "--option",
-    "sandbox",
-    "true"
-  ]
-    <> nixCommonOptionsAllowUnsupported
+nixBuildOptionsWith :: [String] -> [String]
+nixBuildOptionsWith commonOptions =
+  ["--option", "sandbox", "true"] <> commonOptions
 
 runLog ::
-  Member (Embed IO) r =>
+  (Member (Embed IO) r) =>
   (Text -> IO ()) ->
   Sem ((Output Text) ': r) a ->
   Sem r a
@@ -290,7 +291,7 @@ runLog logger =
     Output o -> embed $ logger o
 
 envToken :: IO (Maybe Text)
-envToken = fmap tshow <$> getEnv "GITHUB_TOKEN"
+envToken = fmap T.pack <$> getEnv "GITHUB_TOKEN"
 
 localToken :: IO (Maybe Text)
 localToken = do
@@ -306,19 +307,13 @@ hubFileLocation = do
   return (xloc <|> hloc)
 
 hubConfigField :: Text -> IO (Maybe Text)
-hubConfigField field = do
-  hubFile <- hubFileLocation
-  case hubFile of
-    Nothing -> return Nothing
-    Just file -> do
-      exists <- fileExist file
-      if not exists
-        then return Nothing
-        else do
-          contents <- T.readFile file
-          let splits = T.splitOn field contents
-              token = T.takeWhile (/= '\n') $ head (drop 1 splits)
-          return $ Just token
+hubConfigField field = runMaybeT $ do
+  file <- MaybeT hubFileLocation
+  guard =<< liftIO (fileExist file)
+  contents <- liftIO (T.readFile file)
+  hoistMaybe $ case T.splitOn field contents of
+    (_ : rest : _) -> Just (T.takeWhile (/= '\n') rest)
+    _ -> Nothing
 
 getGithubToken :: IO (Maybe Text)
 getGithubToken = do

@@ -1,13 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE TemplateHaskell #-}
 
 module Nix
   ( assertNewerVersion,
     assertOldVersionOn,
-    binPath,
     build,
     buildForUpdate,
+    buildWith,
+    BuildPolicy (..),
     BuildOutcome (..),
     getAttr,
     getAttrString,
@@ -30,72 +30,56 @@ module Nix
     runUpdateScript,
     fakeHashMatching,
     version,
-    Raw (..),
   )
 where
 
 import Data.Maybe (fromJust)
 import qualified Data.Text as T
 import qualified Git
-import Language.Haskell.TH.Env (envQ)
+import qualified NixpkgsUpdate.Tools as Tools
 import OurPrelude
 import qualified System.Process.Typed as TP
 import Utils
   ( UpdateEnv (..),
     nixBuildOptions,
-    nixBuildOptionsAllowUnsupported,
+    nixBuildOptionsWith,
     nixCommonOptions,
     nixCommonOptionsAllowUnsupported,
     srcOrMain,
   )
-import Prelude hiding (log)
-
-binPath :: String
-binPath = fromJust ($$(envQ "NIX") :: Maybe String) <> "/bin"
-
-data Env = Env [(String, String)]
-
-data Raw
-  = Raw
-  | NoRaw
-
-data EvalOptions = EvalOptions Raw Env
-
-rawOpt :: Raw -> [String]
-rawOpt Raw = ["--raw"]
-rawOpt NoRaw = []
+import Prelude
 
 nixEvalApply ::
-  MonadIO m =>
+  (MonadIO m) =>
   Text ->
   Text ->
   ExceptT Text m Text
 nixEvalApply applyFunc attrPath =
   ourReadProcess_
-    (proc (binPath <> "/nix") (["--extra-experimental-features", "nix-command", "--extra-experimental-features", "flakes", "eval", ".#" <> T.unpack attrPath, "--apply", T.unpack applyFunc]))
+    (proc Tools.nix (["--extra-experimental-features", "nix-command", "--extra-experimental-features", "flakes", "eval", ".#" <> T.unpack attrPath, "--apply", T.unpack applyFunc]))
     & fmapRT (fst >>> T.strip)
 
 nixEvalApplyRaw ::
-  MonadIO m =>
+  (MonadIO m) =>
   Text ->
   Text ->
   ExceptT Text m Text
 nixEvalApplyRaw applyFunc attrPath =
   ourReadProcess_
-    (proc (binPath <> "/nix") (["--extra-experimental-features", "nix-command", "--extra-experimental-features", "flakes", "eval", ".#" <> T.unpack attrPath, "--raw", "--apply", T.unpack applyFunc]))
+    (proc Tools.nix (["--extra-experimental-features", "nix-command", "--extra-experimental-features", "flakes", "eval", ".#" <> T.unpack attrPath, "--raw", "--apply", T.unpack applyFunc]))
     & fmapRT (fst >>> T.strip)
 
 nixEvalExpr ::
-  MonadIO m =>
+  (MonadIO m) =>
   Text ->
   ExceptT Text m Text
 nixEvalExpr expr =
   ourReadProcess_
-    (proc (binPath <> "/nix") (["--extra-experimental-features", "nix-command", "eval", "--expr", T.unpack expr]))
+    (proc Tools.nix (["--extra-experimental-features", "nix-command", "eval", "--expr", T.unpack expr]))
     & fmapRT (fst >>> T.strip)
 
 -- Error if the "new version" is actually newer according to nix
-assertNewerVersion :: MonadIO m => UpdateEnv -> ExceptT Text m ()
+assertNewerVersion :: (MonadIO m) => UpdateEnv -> ExceptT Text m ()
 assertNewerVersion updateEnv = do
   versionComparison <-
     nixEvalExpr
@@ -118,11 +102,11 @@ assertNewerVersion updateEnv = do
         )
 
 -- This is extremely slow but gives us the best results we know of
-lookupAttrPath :: MonadIO m => UpdateEnv -> ExceptT Text m Text
+lookupAttrPath :: (MonadIO m) => UpdateEnv -> ExceptT Text m Text
 lookupAttrPath updateEnv =
   -- lookup attrpath by nix-env
   ( proc
-      (binPath <> "/nix-env")
+      Tools.nixEnv
       ( [ "-qa",
           (packageName updateEnv <> "-" <> oldVersion updateEnv) & T.unpack,
           "-f",
@@ -132,36 +116,36 @@ lookupAttrPath updateEnv =
           <> nixCommonOptions
       )
       & ourReadProcess_
-      & fmapRT (fst >>> T.lines >>> head >>> T.words >>> head)
+      >>= (fst >>> T.words >>> tryHead "No output from nix-env")
   )
     <|>
     -- if that fails, check by attrpath
     (getAttrString "name" (packageName updateEnv))
     & fmapRT (const (packageName updateEnv))
 
-getDerivationFile :: MonadIO m => Text -> ExceptT Text m Text
+getDerivationFile :: (MonadIO m) => Text -> ExceptT Text m Text
 getDerivationFile attrPath = do
   npDir <- liftIO $ Git.nixpkgsDir
-  proc "env" ["EDITOR=echo", (binPath <> "/nix"), "--extra-experimental-features", "nix-command", "edit", attrPath & T.unpack, "-f", "."]
+  proc "env" ["EDITOR=echo", Tools.nix, "--extra-experimental-features", "nix-command", "edit", attrPath & T.unpack, "-f", "."]
     & ourReadProcess_
     & fmapRT (fst >>> T.strip >>> T.stripPrefix (T.pack npDir <> "/") >>> fromJust)
 
 -- Get an attribute that can be evaluated off a derivation, as in:
 -- getAttr "cargoHash" "ripgrep" -> 0lwz661rbm7kwkd6mallxym1pz8ynda5f03ynjfd16vrazy2dj21
-getAttr :: MonadIO m => Text -> Text -> ExceptT Text m Text
+getAttr :: (MonadIO m) => Text -> Text -> ExceptT Text m Text
 getAttr attr = srcOrMain (nixEvalApply ("p: p." <> attr))
 
-getAttrString :: MonadIO m => Text -> Text -> ExceptT Text m Text
+getAttrString :: (MonadIO m) => Text -> Text -> ExceptT Text m Text
 getAttrString attr = srcOrMain (nixEvalApplyRaw ("p: p." <> attr))
 
-getHash :: MonadIO m => Text -> ExceptT Text m Text
+getHash :: (MonadIO m) => Text -> ExceptT Text m Text
 getHash = getAttrString "drvAttrs.outputHash"
 
-getMaintainers :: MonadIO m => Text -> ExceptT Text m Text
+getMaintainers :: (MonadIO m) => Text -> ExceptT Text m Text
 getMaintainers =
   nixEvalApplyRaw "p: let gh = m : m.github or \"\"; nonempty = s: s != \"\"; addAt = s: \"@\"+s; in builtins.concatStringsSep \" \" (map addAt (builtins.filter nonempty (map gh p.meta.maintainers or [])))"
 
-readNixBool :: MonadIO m => ExceptT Text m Text -> ExceptT Text m Bool
+readNixBool :: (MonadIO m) => ExceptT Text m Text -> ExceptT Text m Bool
 readNixBool t = do
   text <- t
   case text of
@@ -169,69 +153,68 @@ readNixBool t = do
     "false" -> return False
     a -> throwE ("Failed to read expected nix boolean " <> a <> " ")
 
-getChangelog :: MonadIO m => Text -> ExceptT Text m Text
+getChangelog :: (MonadIO m) => Text -> ExceptT Text m Text
 getChangelog = nixEvalApplyRaw "p: p.meta.changelog or \"\""
 
-getDescription :: MonadIO m => Text -> ExceptT Text m Text
+getDescription :: (MonadIO m) => Text -> ExceptT Text m Text
 getDescription = nixEvalApplyRaw "p: p.meta.description or \"\""
 
-getHomepage :: MonadIO m => Text -> ExceptT Text m Text
+getHomepage :: (MonadIO m) => Text -> ExceptT Text m Text
 getHomepage = nixEvalApplyRaw "p: p.meta.homepage or \"\""
 
-getSrcUrl :: MonadIO m => Text -> ExceptT Text m Text
+getSrcUrl :: (MonadIO m) => Text -> ExceptT Text m Text
 getSrcUrl =
   srcOrMain
     (nixEvalApplyRaw "p: builtins.elemAt p.drvAttrs.urls 0")
 
+data BuildPolicy = StrictBuild | RetryUnsupported
+  deriving (Eq, Show)
+
 data BuildOutcome = BuiltNormally | BuiltWithAllowUnsupportedSystem
   deriving (Eq, Show)
 
-buildCmdWithOptions :: [String] -> Text -> ProcessConfig () () ()
-buildCmdWithOptions buildOptions attrPath =
-  proc (binPath <> "/nix-build") (buildOptions ++ ["-A", attrPath & T.unpack])
+buildArgs :: [String] -> Text -> [String]
+buildArgs buildOptions attrPath = buildOptions ++ ["-A", T.unpack attrPath]
 
-logWithOptions :: [String] -> Text -> ProcessConfig () () ()
-logWithOptions commonOptions attrPath =
-  proc (binPath <> "/nix") (["--extra-experimental-features", "nix-command", "log", "-f", ".", attrPath & T.unpack] <> commonOptions)
+runCommand :: (MonadIO m) => String -> [String] -> ExceptT Text m (ExitCode, Text)
+runCommand cmd args = ourReadProcessInterleaved (proc cmd args)
 
-build :: MonadIO m => Text -> ExceptT Text m ()
-build = buildWithOptions nixBuildOptions nixCommonOptions
+build :: (MonadIO m) => Text -> ExceptT Text m ()
+build = void . buildWith runCommand StrictBuild
 
-buildForUpdate :: MonadIO m => Text -> ExceptT Text m BuildOutcome
-buildForUpdate attrPath =
-  catchE
-    (build attrPath >> return BuiltNormally)
-    ( \failure ->
-        if isUnsupportedHostPlatformFailure failure
-          then do
-            buildWithOptions
-              nixBuildOptionsAllowUnsupported
-              nixCommonOptionsAllowUnsupported
-              attrPath
-            return BuiltWithAllowUnsupportedSystem
-          else throwE failure
-    )
+buildForUpdate :: (MonadIO m) => Text -> ExceptT Text m BuildOutcome
+buildForUpdate = buildWith runCommand RetryUnsupported
 
 isUnsupportedHostPlatformFailure :: Text -> Bool
 isUnsupportedHostPlatformFailure =
   T.isInfixOf "not available on the requested hostPlatform"
 
-buildWithOptions :: MonadIO m => [String] -> [String] -> Text -> ExceptT Text m ()
-buildWithOptions buildOptions commonOptions attrPath = do
-  (exitCode, buildOutput) <- ourReadProcessInterleaved (buildCmdWithOptions buildOptions attrPath)
-  case exitCode of
-    ExitSuccess -> return ()
-    ExitFailure _ -> buildFailed buildOutput
+buildWith ::
+  (Monad m) =>
+  (String -> [String] -> ExceptT Text m (ExitCode, Text)) ->
+  BuildPolicy ->
+  Text ->
+  ExceptT Text m BuildOutcome
+buildWith runCmd policy attrPath = attempt BuiltNormally nixCommonOptions
   where
-    buildFailed buildOutput = do
-      buildLogResult <- lift $ runExceptT buildFailedLog
-      case buildLogResult of
-        Right buildLog -> throwE ("nix build failed.\n" <> buildLog <> " ")
-        Left _ -> throwE ("nix build failed.\n" <> lastBuildLines buildOutput <> " ")
-
-    buildFailedLog =
-      ourReadProcessInterleaved_ (logWithOptions commonOptions attrPath)
-        & fmap lastBuildLines
+    attempt outcome commonOptions = do
+      (exitCode, buildOutput) <- runCmd Tools.nixBuild (buildArgs (nixBuildOptionsWith commonOptions) attrPath)
+      case exitCode of
+        ExitSuccess -> pure outcome
+        -- Evaluation errors can precede more than 30 lines of advice and
+        -- have no build log. Classify the original output before reporting.
+        ExitFailure _
+          | policy == RetryUnsupported,
+            outcome == BuiltNormally,
+            isUnsupportedHostPlatformFailure buildOutput ->
+              attempt BuiltWithAllowUnsupportedSystem nixCommonOptionsAllowUnsupported
+          | otherwise -> do
+              let logArgs = ["--extra-experimental-features", "nix-command", "log", "-f", ".", T.unpack attrPath] <> commonOptions
+              logResult <- lift $ runExceptT (runCmd Tools.nix logArgs)
+              let details = case logResult of
+                    Right (ExitSuccess, buildLog) -> buildLog
+                    _ -> buildOutput
+              throwE ("nix build failed.\n" <> lastBuildLines details <> " ")
 
     lastBuildLines =
       T.lines >>> reverse >>> take 30 >>> reverse >>> T.unlines
@@ -250,7 +233,7 @@ numberOfHashes derivationContents =
     countUp x = T.count x derivationContents
 
 assertOldVersionOn ::
-  MonadIO m => UpdateEnv -> Text -> Text -> ExceptT Text m ()
+  (MonadIO m) => UpdateEnv -> Text -> Text -> ExceptT Text m ()
 assertOldVersionOn updateEnv branchName contents =
   tryAssert
     ("Old version " <> oldVersionPattern <> " not present in " <> branchName <> " derivation file with contents: " <> contents)
@@ -258,7 +241,7 @@ assertOldVersionOn updateEnv branchName contents =
   where
     oldVersionPattern = oldVersion updateEnv <> "\""
 
-resultLink :: MonadIO m => ExceptT Text m Text
+resultLink :: (MonadIO m) => ExceptT Text m Text
 resultLink =
   T.strip
     <$> ( ourReadProcessInterleaved_ "readlink ./result"
@@ -275,11 +258,11 @@ fakeHashMatching oldHash =
     else "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 -- fixed-output derivation produced path '/nix/store/fg2hz90z5bc773gpsx4gfxn3l6fl66nw-source' with sha256 hash '0q1lsgc1621czrg49nmabq6am9sgxa9syxrwzlksqqr4dyzw4nmf' instead of the expected hash '0bp22mzkjy48gncj5vm9b7whzrggcbs5pd4cnb6k8jpl9j02dhdv'
-getHashFromBuild :: MonadIO m => Text -> ExceptT Text m Text
+getHashFromBuild :: (MonadIO m) => Text -> ExceptT Text m Text
 getHashFromBuild =
   srcOrMain
     ( \attrPath -> do
-        (exitCode, _, stderr) <- buildCmdWithOptions nixBuildOptions attrPath & readProcess
+        (exitCode, _, stderr) <- proc Tools.nixBuild (buildArgs nixBuildOptions attrPath) & readProcess
         when (exitCode == ExitSuccess) $ throwE "build succeeded unexpectedly"
         let stdErrText = bytestringToText stderr
         let firstSplit = T.splitOn "got:    " stdErrText
@@ -298,32 +281,32 @@ getHashFromBuild =
           secondSplit
     )
 
-version :: MonadIO m => ExceptT Text m Text
-version = ourReadProcessInterleaved_ (proc (binPath <> "/nix") ["--version"])
+version :: (MonadIO m) => ExceptT Text m Text
+version = ourReadProcessInterleaved_ (proc Tools.nix ["--version"])
 
-getPatches :: MonadIO m => Text -> ExceptT Text m Text
+getPatches :: (MonadIO m) => Text -> ExceptT Text m Text
 getPatches =
   nixEvalApply "p: map (patch: patch.name) p.patches"
 
-hasPatchNamed :: MonadIO m => Text -> Text -> ExceptT Text m Bool
+hasPatchNamed :: (MonadIO m) => Text -> Text -> ExceptT Text m Bool
 hasPatchNamed attrPath name = do
   ps <- getPatches attrPath
   return $ name `T.isInfixOf` ps
 
-hasUpdateScript :: MonadIO m => Text -> ExceptT Text m Bool
+hasUpdateScript :: (MonadIO m) => Text -> ExceptT Text m Bool
 hasUpdateScript attrPath = do
   nixEvalApply
     "p: builtins.hasAttr \"updateScript\" p"
     attrPath
     & readNixBool
 
-runUpdateScript :: MonadIO m => Text -> ExceptT Text m (ExitCode, Text)
+runUpdateScript :: (MonadIO m) => Text -> ExceptT Text m (ExitCode, Text)
 runUpdateScript attrPath = do
   let timeout = "30m" :: Text
   (exitCode, output) <-
     ourReadProcessInterleaved $
       TP.setStdin (TP.byteStringInput "\n") $
-        proc "timeout" [T.unpack timeout, "env", "NIXPKGS_ALLOW_UNFREE=1", "nix-shell", "maintainers/scripts/update.nix", "--argstr", "package", T.unpack attrPath]
+        proc Tools.timeout [T.unpack timeout, "env", "NIXPKGS_ALLOW_UNFREE=1", Tools.nixShell, "maintainers/scripts/update.nix", "--argstr", "package", T.unpack attrPath]
   case exitCode of
     ExitFailure 124 -> do
       return (exitCode, "updateScript for " <> attrPath <> " took longer than " <> timeout <> " and timed out. Other output: " <> output)

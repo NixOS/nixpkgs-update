@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TemplateHaskell #-}
 
 module NixpkgsReview
   ( cacheDir,
@@ -7,10 +6,11 @@ module NixpkgsReview
   )
 where
 
-import Data.Maybe (fromJust)
+import Data.Map (Map)
+import qualified Data.Map as M
 import Data.Text as T
 import qualified File as F
-import Language.Haskell.TH.Env (envQ)
+import qualified NixpkgsUpdate.Tools as Tools
 import OurPrelude
 import Polysemy.Output (Output, output)
 import qualified Process as P
@@ -20,9 +20,6 @@ import System.Exit ()
 import qualified Utils
 import Prelude hiding (log)
 
-binPath :: String
-binPath = fromJust ($$(envQ "NIXPKGSREVIEW") :: Maybe String) <> "/bin"
-
 cacheDir :: IO FilePath
 cacheDir = getUserCacheDir "nixpkgs-review"
 
@@ -30,11 +27,12 @@ revDir :: FilePath -> Text -> FilePath
 revDir cache commit = cache <> "/rev-" <> T.unpack commit
 
 run ::
-  Members '[F.File, P.Process, Output Text, Embed IO] r =>
+  (Members '[F.File, P.Process, Output Text, Embed IO] r) =>
   FilePath ->
   Text ->
+  Map String String ->
   Sem r Text
-run cache commit =
+run cache commit nprOptions =
   let timeout = "180m" :: Text
    in do
         -- TODO: probably just skip running nixpkgs-review if the directory
@@ -44,7 +42,14 @@ run cache commit =
             proc "rm" ["-rf", revDir cache commit]
         (exitCode, _nixpkgsReviewOutput) <-
           ourReadProcessInterleavedSem $
-            proc "timeout" [T.unpack timeout, (binPath <> "/nixpkgs-review"), "rev", T.unpack commit, "--no-shell"]
+            proc Tools.timeout $
+              [ T.unpack timeout,
+                Tools.nixpkgsReview,
+                "rev",
+                T.unpack commit,
+                "--no-shell"
+              ]
+                ++ M.foldMapWithKey (\k v -> ["--" ++ k, v]) nprOptions
         case exitCode of
           ExitFailure 124 -> do
             output $ "[check][nixpkgs-review] took longer than " <> timeout <> " and timed out"
@@ -58,8 +63,8 @@ run cache commit =
                 return $ ":x: nixpkgs-review failed"
 
 -- Assumes we are already in nixpkgs dir
-runReport :: (Text -> IO ()) -> Text -> IO Text
-runReport log commit = do
+runReport :: (Text -> IO ()) -> Text -> Map String String -> IO Text
+runReport log commit nprOptions = do
   log "[check][nixpkgs-review]"
   c <- cacheDir
   msg <-
@@ -68,6 +73,6 @@ runReport log commit = do
       . F.runIO
       . P.runIO
       . Utils.runLog log
-      $ NixpkgsReview.run c commit
+      $ NixpkgsReview.run c commit nprOptions
   log msg
   return msg
